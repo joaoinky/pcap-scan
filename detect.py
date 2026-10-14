@@ -2,11 +2,11 @@ from scapy.all import rdpcap, IP, TCP, UDP, ICMP, DNS, DNSQR
 from collections import defaultdict, deque
 from colorama import Fore, Style, init
 import sys
+from pathlib import Path
 
 init(autoreset=True)
 
-# limite de portas diferentes pra considerar port scan
-# 15 foi o que funcionou melhor nos testes que fiz, mas dá pra ajustar dependendo do tráfego
+# Limiares estáticos iniciais; ajuste conforme o volume normal da rede.
 PORT_SCAN_THRESHOLD = 15
 TIME_WINDOW_SEC = 10  # janela de tempo (segundos) pra considerar as tentativas "rápidas demais"
 
@@ -18,6 +18,40 @@ ICMP_SWEEP_TIME_WINDOW_SEC = 10
 DNS_NAME_LENGTH_THRESHOLD = 50
 DNS_QUERY_THRESHOLD = 100
 DNS_TIME_WINDOW_SEC = 10
+
+
+def detect_port_scan(packets):
+    """Detect distinct TCP/UDP destination ports in chronologically ordered packets."""
+    windows = defaultdict(deque)
+    ports = defaultdict(lambda: defaultdict(int))
+    alerted = set()
+    alerts = []
+    for pkt in packets:
+        if not pkt.haslayer(IP):
+            continue
+        if pkt.haslayer(TCP):
+            port = pkt[TCP].dport
+        elif pkt.haslayer(UDP):
+            port = pkt[UDP].dport
+        else:
+            continue
+
+        src, ts = pkt[IP].src, float(pkt.time)
+        window, counts = windows[src], ports[src]
+        window.append((ts, port))
+        counts[port] += 1
+        # Keep both endpoints of the trailing 10-second window.
+        while window and ts - window[0][0] > TIME_WINDOW_SEC:
+            _, old_port = window.popleft()
+            counts[old_port] -= 1
+            if counts[old_port] == 0:
+                del counts[old_port]
+        if len(counts) >= PORT_SCAN_THRESHOLD and src not in alerted:
+            alerts.append({"type": "PORT_SCAN", "src": src, "dst": pkt[IP].dst,
+                           "ports": len(counts),
+                           "timespan": round(ts - window[0][0], 2)})
+            alerted.add(src)
+    return alerts
 
 
 def detect_syn_flood(packets):
@@ -127,62 +161,26 @@ def detect_dns_tunneling(packets):
     return alerts
 
 
-# arquivo pcap escolhido por linha de comando, fallback cai em um pcap padrão
-PCAP_FILE = sys.argv[1] if len(sys.argv) > 1 else "sample.pcap"
+# Arquivo explícito ou captura de exemplo distribuída com o projeto.
+PCAP_FILE = sys.argv[1] if len(sys.argv) > 1 else str(Path(__file__).parent / "samples" / "sample.pcap")
 
 packets = rdpcap(PCAP_FILE)
 print(f"[*] {len(packets)} pacotes carregados de '{PCAP_FILE}'\n")
 
-# aqui é guardado, pra cada IP de origem, quais portas ele tentou acessar
-# e quando foi a primeira vez que o IP apareceu
-ip_ports = defaultdict(set)       # ip -> conjunto de portas (set pra nao contar porta repetida)
-ip_first_ts = defaultdict(float)  # ip -> timestamp do primeiro pacote dele
-anomalies = []
-
+# Resumo da captura inteira, independente das janelas de detecção.
+ip_ports = defaultdict(set)
 for pkt in packets:
-    # pacotes sem camada IP (tipo ARP) nao interessam aqui, entao pula
     if not pkt.haslayer(IP):
         continue
-
-    ip_src = pkt[IP].src
-    ip_dst = pkt[IP].dst
-    ts = float(pkt.time)
-
-    # se for a primeira vez esse IP aparece, seu horário é salvo
-    if ip_src not in ip_first_ts:
-        ip_first_ts[ip_src] = ts
-
-    # porta de destino pode vir de TCP ou UDP, dependendo do pacote
-    dst_port = None
+    ports = ip_ports[pkt[IP].src]
     if pkt.haslayer(TCP):
-        dst_port = pkt[TCP].dport
+        ports.add(pkt[TCP].dport)
     elif pkt.haslayer(UDP):
-        dst_port = pkt[UDP].dport
+        ports.add(pkt[UDP].dport)
 
-    if dst_port is not None:
-        ip_ports[ip_src].add(dst_port)
-
-    # checagem de port scan: muitas portas diferentes num intervalo curto de tempo
-    n_ports = len(ip_ports[ip_src])
-    time_span = ts - ip_first_ts[ip_src]
-
-    if n_ports >= PORT_SCAN_THRESHOLD and time_span <= TIME_WINDOW_SEC:
-        alert = {
-            "type": "PORT_SCAN",
-            "src": ip_src,
-            "dst": ip_dst,
-            "ports": n_ports,
-            "timespan": round(time_span, 2),
-        }
- 
-        # sem esse if, o mesmo IP ia gerar um alerta pra CADA pacote seguinte
-        #(ja que ele continua batendo no threshold pacote apos pacote), entao 
-        #só guardo se for diferente do ultimo alerta ja registrado
-        if not anomalies or anomalies[-1]["src"] != ip_src:
-            anomalies.append(alert)
-
-# Ordenação só nas novas regras preserva o comportamento original do port scan.
+# Todas as regras temporais recebem a mesma ordem cronológica estável.
 ordered_packets = sorted(packets, key=lambda pkt: float(pkt.time))
+anomalies = detect_port_scan(ordered_packets)
 anomalies.extend(detect_syn_flood(ordered_packets))
 anomalies.extend(detect_icmp_sweep(ordered_packets))
 anomalies.extend(detect_dns_tunneling(ordered_packets))

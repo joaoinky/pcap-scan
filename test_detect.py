@@ -36,6 +36,73 @@ class DetectionTests(unittest.TestCase):
         return [self.packet(TCP(sport=1000+i, dport=80, flags='S', seq=i), i*spacing)
                 for i in range(count)]
 
+    def port_packets(self, count, start=0, src='10.0.0.1'):
+        return [self.packet(TCP(dport=1000+i, flags='S'), start+i/10, src=src)
+                for i in range(count)]
+
+    def test_port_scan_14_distinct_ports(self):
+        self.assertFalse(self.detect('detect_port_scan', self.port_packets(14)))
+
+    def test_port_scan_15_distinct_ports(self):
+        alerts = self.detect('detect_port_scan', self.port_packets(15))
+        self.assertEqual(len(alerts), 1)
+        self.assertEqual(alerts[0]['ports'], 15)
+        self.assertEqual(alerts[0]['timespan'], 1.4)
+
+    def test_port_scan_repeated_ports_count_once(self):
+        packets = self.port_packets(14)
+        packets += [self.packet(TCP(dport=1000), 2+i/100) for i in range(100)]
+        self.assertFalse(self.detect('detect_port_scan', packets))
+        packets.append(self.packet(UDP(dport=1014), 4))
+        self.assertEqual(self.detect('detect_port_scan', packets)[0]['ports'], 15)
+
+    def test_port_scan_later_sliding_burst(self):
+        packets = [self.packet(TCP(dport=80), 0), self.packet(ICMP(), 1)]
+        packets += self.port_packets(15, start=20)
+        alerts = self.detect('detect_port_scan', packets)
+        self.assertEqual(len(alerts), 1)
+        self.assertEqual(alerts[0]['ports'], 15)
+        self.assertEqual(alerts[0]['timespan'], 1.4)
+
+    def test_port_scan_window_boundary_and_expiration(self):
+        packets = self.port_packets(15)
+        packets[-1].time = 10
+        self.assertEqual(len(self.detect('detect_port_scan', packets)), 1)
+        packets[-1].time = 10.000001
+        self.assertFalse(self.detect('detect_port_scan', packets))
+        for i, packet in enumerate(packets):
+            packet.time = i*11
+        self.assertFalse(self.detect('detect_port_scan', packets))
+
+    def test_port_scan_expiration_keeps_recent_repeat(self):
+        packets = [self.packet(TCP(dport=1000), 0), self.packet(TCP(dport=1000), 9)]
+        packets += [self.packet(TCP(dport=1001+i), 11) for i in range(14)]
+        alerts = self.detect('detect_port_scan', packets)
+        self.assertEqual(len(alerts), 1)
+        self.assertEqual(alerts[0]['ports'], 15)
+        self.assertEqual(alerts[0]['timespan'], 2)
+
+    def test_port_scan_alerted_sources_are_not_repeated(self):
+        packets = self.port_packets(15)
+        packets += self.port_packets(15, start=2, src='10.0.0.3')
+        packets += [self.packet(TCP(dport=2000), 4)]
+        packets += self.port_packets(15, start=30)
+        alerts = self.detect('detect_port_scan', packets)
+        self.assertEqual([a['src'] for a in alerts], ['10.0.0.1', '10.0.0.3'])
+
+    def test_port_scan_sources_do_not_share_counts(self):
+        packets = self.port_packets(14)
+        packets += [self.packet(TCP(dport=2000), 2, src='10.0.0.3')]
+        self.assertFalse(self.detect('detect_port_scan', packets))
+
+    def test_port_scan_protocols_and_destinations_share_port_numbers(self):
+        packets = [self.packet(UDP(dport=1000+i), i/10, dst=f'10.0.1.{i+1}')
+                   for i in range(14)]
+        packets += [self.packet(TCP(dport=1000), 2), self.packet(ICMP(), 3)]
+        self.assertFalse(self.detect('detect_port_scan', packets))
+        packets.append(self.packet(TCP(dport=1014), 4))
+        self.assertEqual(self.detect('detect_port_scan', packets)[0]['ports'], 15)
+
     def test_syn_threshold_and_window(self):
         self.assertEqual(len(self.detect('detect_syn_flood', self.syns())), 1)
         self.assertFalse(self.detect('detect_syn_flood', self.syns(99)))
@@ -110,7 +177,11 @@ class DetectionTests(unittest.TestCase):
         packets = [self.packet(TCP(dport=port, flags='S'), port/100) for port in range(1, 16)]
         packets += [self.dns('a'*47+'.org', ts=1)]
         path = Path(self.directory.name) / 'mixed.pcap'
-        wrpcap(str(path), packets)
+        # Reverse capture order to exercise chronological sorting in the CLI.
+        for packet in packets:
+            packet.time += 20
+        packets.insert(0, self.packet(TCP(dport=999), 0))
+        wrpcap(str(path), list(reversed(packets)))
         output = io.StringIO()
         with patch.object(sys, 'argv', ['detect.py', str(path)]):
             with contextlib.redirect_stdout(output):
