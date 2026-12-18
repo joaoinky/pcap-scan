@@ -91,7 +91,7 @@ A suíte tem 22 testes. Ela verifica limites e janelas, deduplicação, indicado
 | `tools/generate_sample_pcaps.py` | Gerador determinístico de capturas sintéticas |
 | `samples/` | Amostras sintéticas com e sem indicadores |
 | `requirements.txt` | Dependências Python |
-| `LICENSE` | Texto da licença MIT; titular e ano pendentes antes da publicação |
+| `LICENSE` | Texto da licença MIT |
 
 Ambiente verificado: Python 3.14.10, Scapy 2.7.0 e colorama 0.4.6. As versões não estão fixadas no arquivo de dependências.
 
@@ -102,7 +102,7 @@ O projeto começou como estudo, antes de eu usar Git, com uma regra para port sc
 - **04/09/2026:** primeiro registro no Git, com o código base.
 - **18/09/2026:** inclusão dos indicadores de SYN flood, ICMP sweep e DNS tunneling.
 - **13/10/2026:** conclusão da v0.2. Troquei a janela fixa, ancorada no primeiro pacote, por uma janela deslizante. Assim, uma rajada posterior pode ser identificada mesmo se o primeiro pacote já ficou para trás. Também foi corrigida a supressão de alertas duplicados.
-- **v0.3.0 em preparação:** CLI importável e amostras sintéticas reproduzíveis, sem alterar as regras de detecção.
+- **[v0.3.0 publicada](https://github.com/joaoinky/pcap-scan/releases/tag/v0.3.0):** CLI importável e amostras sintéticas reproduzíveis, sem alterar as regras de detecção.
 
 ## Limitações
 
@@ -120,7 +120,7 @@ Limiar configurável, saída JSON, separação dos detectores em módulos, pesqu
 
 O código foi gerado com assistência de IA. Meu trabalho foi definir o escopo, estudar e revisar a implementação, identificar problemas como a janela fixa, validar o comportamento e documentar os limites. Os testes mostram o comportamento nos casos documentados, não a cobertura de todos os ataques.
 
-A licença escolhida para o código é MIT. Consulte `LICENSE`; os marcadores de titular e ano devem ser preenchidos antes da publicação da v0.3. As capturas distribuídas com esta versão são geradas pelo próprio projeto, sem tráfego de terceiros. Isso não é uma afirmação sobre revisões anteriores do Git.
+O código é distribuído sob a licença MIT. Consulte o arquivo `LICENSE`. As capturas distribuídas com esta versão são geradas pelo próprio projeto, sem tráfego de terceiros. Isso não é uma afirmação sobre revisões anteriores do Git.
 
 ## Sobre o histórico público
 
