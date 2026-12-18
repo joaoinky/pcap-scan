@@ -2,9 +2,6 @@ from scapy.all import rdpcap, IP, TCP, UDP, ICMP, DNS, DNSQR
 from collections import defaultdict, deque
 from colorama import Fore, Style, init
 import sys
-from pathlib import Path
-
-init(autoreset=True)
 
 # Limiares estáticos iniciais; ajuste conforme o volume normal da rede.
 PORT_SCAN_THRESHOLD = 15
@@ -21,7 +18,7 @@ DNS_TIME_WINDOW_SEC = 10
 
 
 def detect_port_scan(packets):
-    """Detect distinct TCP/UDP destination ports in chronologically ordered packets."""
+    """Detecta portas de destino TCP/UDP distintas em pacotes em ordem cronológica."""
     windows = defaultdict(deque)
     ports = defaultdict(lambda: defaultdict(int))
     alerted = set()
@@ -40,7 +37,7 @@ def detect_port_scan(packets):
         window, counts = windows[src], ports[src]
         window.append((ts, port))
         counts[port] += 1
-        # Keep both endpoints of the trailing 10-second window.
+        # Mantém ambos os endpoints da janela deslizante de 10 segundos.
         while window and ts - window[0][0] > TIME_WINDOW_SEC:
             _, old_port = window.popleft()
             counts[old_port] -= 1
@@ -161,55 +158,67 @@ def detect_dns_tunneling(packets):
     return alerts
 
 
-# Arquivo explícito ou captura de exemplo distribuída com o projeto.
-PCAP_FILE = sys.argv[1] if len(sys.argv) > 1 else str(Path(__file__).parent / "samples" / "sample.pcap")
+def main(argv=None):
+    """Analisa a captura fornecida e imprime o relatório."""
+    argv = sys.argv[1:] if argv is None else argv
+    if not argv:
+        print("Uso: python detect.py <arquivo.pcap>")
+        return 2
+    init(autoreset=True)
+    pcap_file = argv[0]
 
-packets = rdpcap(PCAP_FILE)
-print(f"[*] {len(packets)} pacotes carregados de '{PCAP_FILE}'\n")
+    packets = rdpcap(pcap_file)
+    print(f"[*] {len(packets)} pacotes carregados de '{pcap_file}'\n")
 
-# Resumo da captura inteira, independente das janelas de detecção.
-ip_ports = defaultdict(set)
-for pkt in packets:
-    if not pkt.haslayer(IP):
-        continue
-    ports = ip_ports[pkt[IP].src]
-    if pkt.haslayer(TCP):
-        ports.add(pkt[TCP].dport)
-    elif pkt.haslayer(UDP):
-        ports.add(pkt[UDP].dport)
+    # Resumo da captura inteira, independente das janelas de detecção.
+    ip_ports = defaultdict(set)
+    for pkt in packets:
+        if not pkt.haslayer(IP):
+            continue
+        ports = ip_ports[pkt[IP].src]
+        if pkt.haslayer(TCP):
+            ports.add(pkt[TCP].dport)
+        elif pkt.haslayer(UDP):
+            ports.add(pkt[UDP].dport)
 
-# Todas as regras temporais recebem a mesma ordem cronológica estável.
-ordered_packets = sorted(packets, key=lambda pkt: float(pkt.time))
-anomalies = detect_port_scan(ordered_packets)
-anomalies.extend(detect_syn_flood(ordered_packets))
-anomalies.extend(detect_icmp_sweep(ordered_packets))
-anomalies.extend(detect_dns_tunneling(ordered_packets))
+    # Todas as regras temporais recebem a mesma ordem cronológica estável.
+    ordered_packets = sorted(packets, key=lambda pkt: float(pkt.time))
+    anomalies = detect_port_scan(ordered_packets)
+    anomalies.extend(detect_syn_flood(ordered_packets))
+    anomalies.extend(detect_icmp_sweep(ordered_packets))
+    anomalies.extend(detect_dns_tunneling(ordered_packets))
 
-# resultado final
-if not anomalies:
-    print(Fore.GREEN + "[OK] Nenhuma anomalia detectada.")
-else:
-    print(Fore.RED + f"[!] {len(anomalies)} anomalia(s) detectada(s):\n")
-    for a in anomalies:
-        if a["type"] == "PORT_SCAN":
-            detail = f"{a['ports']} portas em {a['timespan']}s"
-        elif a["type"] == "SYN_FLOOD":
-            detail = f"{a['syns']} SYNs sem handshake completo em {a['timespan']}s"
-        elif a["type"] == "ICMP_SWEEP":
-            detail = f"{a['destinations']} destinos de ping em {a['timespan']}s"
-        elif a["reason"] == "long_name":
-            detail = f"nome DNS com {a['length']} caracteres: {a['name']!r}"
-        else:
-            detail = f"{a['queries']} queries DNS em {a['timespan']}s"
-        print(
-            Fore.YELLOW + f"  [{a['type']}] "
-            + Style.RESET_ALL
-            + f"IP {a['src']} → {detail}"
-        )
+    # resultado final
+    if not anomalies:
+        print(Fore.GREEN + "[OK] Nenhuma anomalia detectada.")
+    else:
+        print(Fore.RED + f"[!] {len(anomalies)} anomalia(s) detectada(s):\n")
+        for a in anomalies:
+            if a["type"] == "PORT_SCAN":
+                detail = f"{a['ports']} portas em {a['timespan']}s"
+            elif a["type"] == "SYN_FLOOD":
+                detail = f"{a['syns']} SYNs sem handshake completo em {a['timespan']}s"
+            elif a["type"] == "ICMP_SWEEP":
+                detail = f"{a['destinations']} destinos de ping em {a['timespan']}s"
+            elif a["reason"] == "long_name":
+                detail = f"nome DNS com {a['length']} caracteres: {a['name']!r}"
+            else:
+                detail = f"{a['queries']} queries DNS em {a['timespan']}s"
+            print(
+                Fore.YELLOW + f"  [{a['type']}] "
+                + Style.RESET_ALL
+                + f"IP {a['src']} → {detail}"
+            )
 
-# resumo geral do trafego, independente de ter dado alerta ou nao
-print(f"\n[*] IPs únicos vistos: {len(ip_ports)}")
-top5 = sorted(ip_ports.items(), key=lambda x: len(x[1]), reverse=True)[:5]
-print("[*] Top 5 IPs por número de portas acessadas:")
-for ip, ports in top5:
-    print(f"    {ip:20s} → {len(ports)} porta(s)")
+    # resumo geral do trafego, independente de ter dado alerta ou nao
+    print(f"\n[*] IPs únicos vistos: {len(ip_ports)}")
+    top5 = sorted(ip_ports.items(), key=lambda x: len(x[1]), reverse=True)[:5]
+    print("[*] Top 5 IPs por número de portas acessadas:")
+    for ip, ports in top5:
+        print(f"    {ip:20s} → {len(ports)} porta(s)")
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

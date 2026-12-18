@@ -1,11 +1,12 @@
-import contextlib
-import io
-import runpy
+import re
+import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from collections import Counter
+
+import detect
 
 from scapy.all import DNS, DNSQR, ICMP, IP, TCP, UDP, wrpcap
 
@@ -14,18 +15,13 @@ class DetectionTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.directory = tempfile.TemporaryDirectory()
-        cls.capture = Path(cls.directory.name) / 'empty.pcap'
-        wrpcap(str(cls.capture), [], linktype=1)
-        with patch.object(sys, 'argv', ['detect.py', str(cls.capture)]):
-            with contextlib.redirect_stdout(io.StringIO()):
-                cls.rules = runpy.run_path(str(Path(__file__).with_name('detect.py')))
 
     @classmethod
     def tearDownClass(cls):
         cls.directory.cleanup()
 
     def detect(self, rule, packets):
-        return self.rules[rule](sorted(packets, key=lambda p: float(p.time)))
+        return getattr(detect, rule)(sorted(packets, key=lambda p: float(p.time)))
 
     def packet(self, payload, ts=0, dst='10.0.0.2', src='10.0.0.1'):
         packet = IP(src=src, dst=dst) / payload
@@ -177,20 +173,58 @@ class DetectionTests(unittest.TestCase):
         packets = [self.packet(TCP(dport=port, flags='S'), port/100) for port in range(1, 16)]
         packets += [self.dns('a'*47+'.org', ts=1)]
         path = Path(self.directory.name) / 'mixed.pcap'
-        # Reverse capture order to exercise chronological sorting in the CLI.
+        # Inverte a ordem da captura para verificar a ordenação na CLI.
         for packet in packets:
             packet.time += 20
         packets.insert(0, self.packet(TCP(dport=999), 0))
         wrpcap(str(path), list(reversed(packets)))
-        output = io.StringIO()
-        with patch.object(sys, 'argv', ['detect.py', str(path)]):
-            with contextlib.redirect_stdout(output):
-                result = runpy.run_path(str(Path(__file__).with_name('detect.py')))
-        scans = [a for a in result['anomalies'] if a['type'] == 'PORT_SCAN']
-        self.assertEqual(len(scans), 1)
-        self.assertEqual(scans[0]['ports'], 15)
-        self.assertIn('[DNS_TUNNELING]', output.getvalue())
-        self.assertIn('Top 5 IPs', output.getvalue())
+        resultado = self.cli(str(path))
+        self.assertEqual(resultado.returncode, 0, resultado.stderr)
+        self.assertEqual(resultado.stdout.count("[PORT_SCAN]"), 1)
+        self.assertIn("15 portas", resultado.stdout)
+        self.assertIn("[DNS_TUNNELING]", resultado.stdout)
+        self.assertIn("Top 5 IPs", resultado.stdout)
+
+    def cli(self, *args):
+        script = Path(__file__).resolve().with_name("detect.py")
+        return subprocess.run([sys.executable, "-B", str(script), *args],
+                              capture_output=True, text=True, check=False)
+
+    def test_cli_sem_argumento(self):
+        resultado = self.cli()
+        self.assertEqual(resultado.returncode, 2)
+        self.assertEqual(resultado.stdout.strip(), "Uso: python detect.py <arquivo.pcap>")
+        self.assertEqual(resultado.stderr, "")
+
+    def test_importacao_nao_executa_cli(self):
+        resultado = subprocess.run(
+            [sys.executable, "-B", "-c", "import detect"],
+            cwd=Path(__file__).resolve().parent, capture_output=True, text=True,
+        )
+        self.assertEqual((resultado.returncode, resultado.stdout, resultado.stderr), (0, "", ""))
+
+    def test_captura_sintetica_sem_alertas(self):
+        amostra = Path(__file__).resolve().parent / "samples" / "clean.pcap"
+        resultado = self.cli(str(amostra))
+        self.assertEqual(resultado.returncode, 0, resultado.stderr)
+        self.assertIn("[OK] Nenhuma anomalia detectada.", resultado.stdout)
+        self.assertNotIn("[!]", resultado.stdout)
+
+    def test_captura_sintetica_com_indicadores(self):
+        amostra = Path(__file__).resolve().parent / "samples" / "attack.pcap"
+        resultado = self.cli(str(amostra))
+        self.assertEqual(resultado.returncode, 0, resultado.stderr)
+        alertas = re.findall(r"^  \[([A-Z_]+)\] IP (\S+) →",
+                             resultado.stdout, flags=re.MULTILINE)
+        self.assertIn("5 anomalia(s)", resultado.stdout)
+        self.assertEqual(Counter(alertas), {
+            ("PORT_SCAN", "192.0.2.31"): 1,
+            ("SYN_FLOOD", "192.0.2.32"): 1,
+            ("ICMP_SWEEP", "192.0.2.33"): 1,
+            ("DNS_TUNNELING", "192.0.2.34"): 2,
+        })
+        self.assertIn("nome DNS", resultado.stdout)
+        self.assertIn("queries DNS", resultado.stdout)
 
 
 if __name__ == '__main__':

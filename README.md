@@ -1,240 +1,127 @@
-# PCAP-Scan v0.2
+# Pcap-Scan
 
-PCAP-Scan is an offline Python network traffic analysis tool built with Scapy and
-colorama. It reads a packet capture, flags traffic matching explicit detection
-rules, and prints a colored terminal report. It is intended for traffic analysis,
-experimentation, and learning; an alert is an indicator for investigation, not
-proof of an attack.
+Ferramenta experimental de análise **offline** de capturas PCAP. Desenvolvi este projeto de portfólio para estudar como regras explícitas podem sinalizar padrões de tráfego que merecem investigação. A implementação usa Python, Scapy e colorama e apresenta os resultados no terminal, em português.
 
-## Features
+Um alerta é um indício, não uma confirmação de ataque. O Pcap-Scan não captura nem transmite tráfego e não substitui um IDS/IPS de produção.
 
-- Port-scan detection using distinct destination ports in a sliding window.
-- SYN-flood indicators based on SYN packets without an observed complete handshake.
-- ICMP sweep detection based on distinct echo-request destinations.
-- Heuristic DNS tunneling indicators based on query-name length and query volume.
-- Chronological packet processing and duplicate-alert suppression.
-- A capture-wide summary of IPv4 source addresses and the top five sources by
-  distinct destination port count.
+## Instalação e uso
 
-## Project structure
+Na raiz do projeto:
 
-```text
-PCAP-Scan/
-├── detect.py             # Detectors, command-line execution, and terminal report
-├── test_detect.py        # Automated unittest suite and generated test captures
-├── requirements.txt      # External Python dependencies
-├── README.md
-├── .gitignore
-└── samples/
-    └── sample.pcap       # Example capture
-```
-
-## Installation
-
-Use Python 3 in a virtual environment. Release validation used Python 3.13.13,
-Scapy 2.7.0, and colorama 0.4.6. Other versions have not been validated here.
-
-From the repository directory:
-
-```sh
+~~~sh
 python3 -m venv .venv
-. .venv/bin/activate
+source .venv/bin/activate
 python -m pip install -r requirements.txt
-```
 
-On Windows, activate the environment with `.venv\Scripts\activate.bat` in Command
-Prompt or `.venv\Scripts\Activate.ps1` in PowerShell. `scapy` and `colorama` are
-the only external Python dependencies; the tests use the standard-library
-`unittest` framework. Dependencies are not pinned to a reproducible lock file.
-Offline analysis requires read access to the capture, not live-capture privileges.
+python detect.py samples/clean.pcap
+python detect.py samples/attack.pcap
+python detect.py /caminho/para/captura.pcap
+~~~
 
-## Usage
+Use apenas capturas que você está autorizado a inspecionar. Sem informar um arquivo, a CLI mostra `Uso: python detect.py <arquivo.pcap>` e sai com código 2. A presença de alertas não altera o código de saída. Importar `detect` não executa a CLI.
 
-```sh
-python detect.py samples/sample.pcap
-python detect.py /path/to/capture.pcap
-python detect.py
-```
+## O que as regras observam
 
-With no argument, the tool loads `samples/sample.pcap` relative to `detect.py`.
-The first positional argument selects another capture. Terminal messages remain
-in Portuguese. Alerts include their rule type, source IP, and relevant count or
-DNS name; the report ends with a capture-wide traffic summary.
+| Regra | O que indica |
+| --- | --- |
+| Port scan | Muitas portas de destino distintas por origem. Repetir a mesma porta não aumenta essa contagem. |
+| SYN flood | Volume de SYNs sem handshake completo observado na captura. |
+| ICMP sweep | Echo requests para muitos destinos IPv4 distintos por origem. |
+| DNS tunneling | Nomes de consulta longos **ou** volume alto de consultas. São sinais independentes, não prova de um túnel. |
 
-There are no threshold flags, JSON output, or live capture options in v0.2.
-Thresholds are constants near the top of `detect.py`. Detection does not set a
-special process exit code when alerts are found.
+As regras temporais usam janelas deslizantes de 10 segundos, incluindo os extremos. Os pacotes são ordenados por timestamp antes da análise. O relatório também apresenta um resumo dos IPs e das portas observados na captura inteira, independentemente dos alertas.
 
-## Detection methodology
+## Exemplos reproduzíveis
 
-The entire capture is loaded into memory and stably sorted by packet timestamp
-before detection. Equal timestamps retain their capture order. Detector functions
-expect chronologically ordered input; direct callers must sort their packets too.
-All rules currently require an IPv4 layer.
+Os dois arquivos de exemplo são sintéticos. Para recriá-los:
 
-### Port scan
+~~~sh
+python tools/generate_sample_pcaps.py
+~~~
 
-For each source IP, a queue tracks TCP/UDP packets in the trailing 10 seconds.
-Per-port occurrence counts ensure that repeated access counts as one distinct
-port and that a port remains active while any occurrence is still in the window.
-Packets older than the window are removed before evaluating the threshold.
-Both endpoints are included: packets exactly 10 seconds apart can contribute to
-the same alert. Earlier traffic does not prevent detection of a later burst.
+O gerador escreve apenas arquivos locais com timestamps fixos e usa endereços reservados para documentação e o domínio `example.com`. O nome `attack.pcap` identifica uma amostra de teste dos quatro detectores, não uma captura de incidente real.
 
-Ports are grouped by source IP across destination hosts and protocols. TCP port
-53 and UDP port 53 therefore count as one port number. All TCP flags are eligible;
-the rule is not restricted to connection-opening SYNs. The internal `dst` field
-identifies the packet that triggered the alert, not necessarily the only target.
-An alerted set limits reporting to one port-scan alert per source per run,
-including when sources are interleaved or later bursts occur.
+### Saída de `samples/clean.pcap`
 
-### SYN flood
+~~~text
+[*] 7 pacotes carregados de 'samples/clean.pcap'
 
-The detector tracks initial SYN packets, including retransmissions, and matches
-SYN-ACK and final ACK packets using addresses, ports, and TCP sequence and
-acknowledgment numbers. Sequence-number wraparound is handled. An unrelated ACK
-does not complete a tracked handshake. SYN packets belonging to completed
-handshakes are excluded; remaining SYN packets are evaluated in a per-source
-sliding window. The entire capture is considered, so a matching final ACK later
-in the capture can exclude an earlier attempt. This is an offline observation,
-not a simulation of server connection state or resource exhaustion.
-
-### ICMP sweep
-
-IPv4 ICMP echo requests (type 8) are grouped by source. The rule counts distinct
-destination IPs in a sliding window; repeated pings to one host count once.
-Echo replies do not contribute.
-
-### DNS tunneling indicators
-
-Only decoded DNS queries (`qr=0`) with a DNS question are considered. Query-name
-length is measured in bytes after stripping trailing root dots. For a packet with
-multiple questions, the longest name is checked. Query volume counts eligible
-query packets per source, not individual questions. DNS responses are ignored.
-Length and volume are independent indicators; either can generate an alert.
-No entropy calculation or confirmation of tunneled data is performed.
-
-## Detection thresholds
-
-| Rule | Trigger | Window | Duplicate suppression |
-| --- | --- | --- | --- |
-| Port scan | ≥15 distinct TCP/UDP destination port numbers per source | 10 seconds | Once per source per run |
-| SYN flood | ≥100 SYN packets without a matched complete handshake per source | 10 seconds | Once per source per run |
-| ICMP sweep | ≥20 distinct echo-request destination IPs per source | 10 seconds | Once per source per run |
-| DNS long name | Query name >50 bytes, excluding trailing root dots | Per query packet | Once per source and reason per run |
-| DNS high volume | ≥100 query packets per source | 10 seconds | Once per source and reason per run |
-
-All time windows include their endpoints. Alert counts describe the first
-threshold crossing, not the maximum or total over the capture. DNS can produce
-two alerts for a source, one for each reason.
-
-## Automated testing
-
-Run the full suite from the repository directory:
-
-```sh
-python -m unittest discover -v
-```
-
-The 18 tests cover:
-
-- 14 distinct ports without an alert and 15 with an alert.
-- Repeated ports, window boundaries, expired packets, and recent repeats surviving
-  expiration of older occurrences.
-- A later burst following older traffic, per-source isolation, and duplicate
-  suppression across interleaved sources and later bursts.
-- TCP/UDP port-number aggregation and multiple destination hosts.
-- SYN thresholds, complete handshakes, unrelated ACKs, retransmissions, and
-  sequence-number wraparound.
-- ICMP distinct destinations, repeated destinations, and expiration.
-- DNS length and volume thresholds, response filtering, and separate alert reasons.
-- CLI processing of an out-of-order temporary PCAP and preservation of reporting.
-
-Tests build synthetic packets locally and write temporary captures. They do not
-transmit network traffic. Passing tests verify these cases, not comprehensive
-attack coverage.
-
-## Example capture
-
-`samples/sample.pcap` contains 279 packets spanning approximately 1.28 seconds.
-Its observed IPv4 sources are `10.10.10.251` and `10.10.10.49`. Running v0.2 on
-this file produces:
-
-```text
 [OK] Nenhuma anomalia detectada.
 
 [*] IPs únicos vistos: 2
 [*] Top 5 IPs por número de portas acessadas:
-    10.10.10.251          → 3 porta(s)
-    10.10.10.49           → 1 porta(s)
-```
+    192.0.2.20           → 2 porta(s)
+    203.0.113.10         → 1 porta(s)
+~~~
 
-This is a usage example, not an attack-detection benchmark. Absence of alerts does
-not establish that a capture is harmless. An attack-focused `attack.pcap` is future
-work; it is not included in v0.2.
+### Saída de `samples/attack.pcap`
 
-## Known limitations
+~~~text
+[*] 242 pacotes carregados de 'samples/attack.pcap'
 
-- Static thresholds can be bypassed by low-and-slow activity. Thresholds do not
-  guarantee complete attack detection and can flag legitimate high-volume traffic.
-- DNS tunneling detection is currently heuristic and based on query length/volume.
-  Long legitimate names or bursts can alert; short, sparse, or encrypted DNS can
-  evade these rules. Only DNS that Scapy decodes is evaluated.
-- IPv6 is not analyzed. There is no application-stream reassembly, fragment
-  reassembly pipeline, payload classification, or threat-intelligence enrichment.
-- Port scanning is inferred from destination port diversity, including ordinary
-  TCP response traffic. Scans of one port across many hosts do not satisfy this
-  rule. Aggregating multiple destinations can also combine unrelated activity.
-- Missing packets, asymmetric capture, spoofed sources, NAT, timestamp inaccuracies,
-  and capture boundaries can distort attribution and handshake results. The SYN
-  rule does not model resets, timeouts, or a full TCP state machine.
-- Alert suppression hides subsequent bursts from the same source within a run.
-  Results are grouped by detector, rather than globally ordered by alert time.
-- Loading and sorting the full capture, plus retaining per-source and handshake
-  state, can consume substantial memory on large or adversarial captures. There
-  are no resource limits or streaming mode.
-- CLI execution occurs at module scope, so importing `detect.py` also reads a
-  capture and prints a report. The CLI has no structured argument validation or
-  friendly error handling for missing, unreadable, or malformed capture files.
-- The summary counts IPv4 source addresses, not every endpoint. It uses distinct
-  port numbers across the entire capture, independently of detection windows.
-- Captures can contain private addresses, identifiers, and payload data. The
-  bundled capture has not received a comprehensive privacy/provenance audit.
-  Review and sanitize captures before redistributing them.
+[!] 5 anomalia(s) detectada(s):
 
-## Roadmap
+  [PORT_SCAN] IP 192.0.2.31 → 15 portas em 0.7s
+  [SYN_FLOOD] IP 192.0.2.32 → 100 SYNs sem handshake completo em 4.95s
+  [ICMP_SWEEP] IP 192.0.2.33 → 20 destinos de ping em 0.95s
+  [DNS_TUNNELING] IP 192.0.2.34 → nome DNS com 56 caracteres: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example.com'
+  [DNS_TUNNELING] IP 192.0.2.34 → 100 queries DNS em 4.95s
 
-These are possible next steps, not committed delivery dates.
+[*] IPs únicos vistos: 6
+[*] Top 5 IPs por número de portas acessadas:
+    192.0.2.31           → 15 porta(s)
+    192.0.2.20           → 2 porta(s)
+    203.0.113.10         → 1 porta(s)
+    192.0.2.32           → 1 porta(s)
+    192.0.2.34           → 1 porta(s)
+~~~
 
-- **v0.2:** Sliding-window port-scan detection, explicit duplicate suppression,
-  chronological processing, automated regressions, dependency declaration, and
-  technical release documentation.
-- **Future sample coverage:** Add a sanitized, labeled malicious-traffic
-  `attack.pcap` sample and representative benign/attack fixtures.
-- **Configuration and architecture:** Configurable thresholds, a modular detector
-  architecture, an import-safe CLI entry point, and clearer input errors.
-- **Reporting:** Improved reporting with timestamps and context, plus JSON output.
-- **Detection research:** DNS-name entropy analysis, combined signals, adaptive
-  thresholds, and statistical detection evaluated against representative data.
-- **Capture and scalability:** Live traffic capture, bounded state, and streaming
-  analysis with an explicit policy for out-of-order packets.
+## Testes e estrutura
 
-## Development approach
+~~~sh
+python -m unittest discover -v
+~~~
 
-The code was generated with AI assistance; I reviewed, studied, and validated the implementation, detection logic, tests, and documented behavior.
+A suíte tem 22 testes. Ela verifica limites e janelas, deduplicação, indicadores de handshake e DNS, comportamento da CLI, importação sem execução e os resultados das duas capturas. A saída da CLI para as mesmas duas amostras foi comparada antes e depois da refatoração e permaneceu idêntica.
 
-The project uses explicit detection rules and automated regression tests to make
-its behavior inspectable. Validation is limited to the tested cases and capture
-examples; it does not establish production IDS effectiveness.
+| Caminho | Função |
+| --- | --- |
+| `detect.py` | Regras e CLI em português |
+| `test_detect.py` | Testes automatizados com `unittest` |
+| `tools/generate_sample_pcaps.py` | Gerador determinístico de capturas sintéticas |
+| `samples/` | Amostras sintéticas com e sem indicadores |
+| `requirements.txt` | Dependências Python |
+| `LICENSE` | Texto da licença MIT; titular e ano pendentes antes da publicação |
 
-## Disclaimer
+Ambiente verificado: Python 3.14.10, Scapy 2.7.0 e colorama 0.4.6. As versões não estão fixadas no arquivo de dependências.
 
-Use PCAP-Scan only with traffic you are authorized to inspect. It is an
-experimental analysis aid, not a replacement for a production IDS/IPS or a
-security investigation. Interpret alerts in context and independently validate
-findings. No guarantee of complete detection or absence of false positives is
-provided.
+## Histórico do projeto
 
-No license file is currently included. Public repository visibility alone does
-not grant an open-source license; a license should be chosen by the project owner
-before presenting the project as open source.
+O projeto começou como estudo, antes de eu usar Git, com uma regra para port scan. Retomei o trabalho com mais conhecimento e ampliei os detectores.
+
+- **04/09/2026:** primeiro registro no Git, com o código base.
+- **18/09/2026:** inclusão dos indicadores de SYN flood, ICMP sweep e DNS tunneling.
+- **13/10/2026:** conclusão da v0.2. Troquei a janela fixa, ancorada no primeiro pacote, por uma janela deslizante. Assim, uma rajada posterior pode ser identificada mesmo se o primeiro pacote já ficou para trás. Também foi corrigida a supressão de alertas duplicados.
+- **v0.3.0 em preparação:** CLI importável e amostras sintéticas reproduzíveis, sem alterar as regras de detecção.
+
+## Limitações
+
+- Os limiares são fixos. Pode haver falsos positivos e atividade fora dos padrões observados pode passar sem alerta.
+- O indicador de DNS usa tamanho e volume, sem análise de conteúdo, entropia ou confirmação de túnel.
+- As regras analisam IPv4. Capturas incompletas ou assimétricas afetam a análise, e o detector não implementa um modelo TCP completo.
+- A ferramenta lê e ordena a captura inteira na memória. Não há modo de streaming, saída JSON ou configuração dos limiares na CLI.
+- A supressão pode esconder novos episódios da mesma origem na mesma análise. Ausência de alertas não significa que a captura seja segura.
+
+## Próximos passos
+
+Limiar configurável, saída JSON, separação dos detectores em módulos, pesquisa sobre indicadores de DNS e avaliação de escalabilidade. São possibilidades, não compromissos de lançamento.
+
+## Abordagem, créditos e licença
+
+O código foi gerado com assistência de IA. Meu trabalho foi definir o escopo, estudar e revisar a implementação, identificar problemas como a janela fixa, validar o comportamento e documentar os limites. Os testes mostram o comportamento nos casos documentados, não a cobertura de todos os ataques.
+
+A licença escolhida para o código é MIT. Consulte `LICENSE`; os marcadores de titular e ano devem ser preenchidos antes da publicação da v0.3. As capturas distribuídas com esta versão são geradas pelo próprio projeto, sem tráfego de terceiros. Isso não é uma afirmação sobre revisões anteriores do Git.
+
+## Sobre o histórico público
+
+Os três commits anteriores à v0.3 mantêm as datas, as mensagens e as mudanças no código. A captura de terceiros foi omitida de todas as revisões, por isso os identificadores dos commits mudaram. Para reproduzir os exemplos da v0.3, use as capturas sintéticas acima.
